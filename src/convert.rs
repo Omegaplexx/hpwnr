@@ -247,6 +247,7 @@ fn process_json_outbound_all(ob: &Json, rem: &str, res: &mut Vec<String>) {
     let protocol = ob.opt_str("protocol", &ob.opt_str("type", ""));
     if matches!(protocol.as_str(), "vless" | "vmess")
         && let Some(settings) = ob.opt_obj("settings")
+        && !(protocol == "vless" && settings.has("address"))
         && let Some(vnext) = settings.opt_arr("vnext")
     {
         for vn in vnext.arr_items() {
@@ -354,46 +355,153 @@ fn is_shadowsocks(obj: &Json) -> bool {
     false
 }
 
+// Xray accepts a comma-separated list of SHA-256 hashes, including OpenSSL
+// colon-separated fingerprints. The VLESS share format supports the whole list;
+// Hysteria2's pinSHA256 field supports only one fingerprint.
+fn certificate_pins(tls: Option<&Json>) -> Option<Vec<String>> {
+    let raw = match tls.and_then(|t| t.get("pinnedPeerCertSha256")) {
+        None | Some(Json::Null) => return Some(Vec::new()),
+        Some(Json::Str(raw)) => raw,
+        _ => return None,
+    };
+    raw.split(',').map(str::trim).filter(|p| !p.is_empty()).map(|p| {
+        let pin = p.replace(':', "");
+        if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(pin.to_ascii_lowercase())
+    }).collect()
+}
+
+fn single_certificate_pin(tls: Option<&Json>) -> Option<Option<String>> {
+    let mut pins = certificate_pins(tls)?;
+    if pins.len() > 1 {
+        return None;
+    }
+    Some(pins.pop())
+}
+
+fn join_alpn(tls: Option<&Json>) -> Option<String> {
+    let alpn = tls?.opt_arr("alpn")?;
+    let values: Vec<&str> = alpn.arr_items().iter().filter_map(|v| match v {
+        Json::Str(value) if !value.is_empty() => Some(value.as_str()),
+        _ => None,
+    }).collect();
+    if values.is_empty() { None } else { Some(values.join(",")) }
+}
+
+// URI authorities require brackets around IPv6 literal addresses.
+fn uri_host(address: &str) -> String {
+    if address.contains(':') && !address.starts_with('[') {
+        format!("[{address}]")
+    } else {
+        address.to_string()
+    }
+}
+
 // VLESS: vnext/users plus reality/stream params.
 fn build_vless(ob: &Json, rem: &str) -> Option<String> {
     let s = ob.opt_obj("settings")?;
-    let vnext = s.opt_arr("vnext")?;
-    let vn = vnext.arr_items().first()?;
-    if !vn.is_obj() {
-        return None;
-    }
-    let users = vn.opt_arr("users")?;
-    let u = users.arr_items().first()?;
-    if !u.is_obj() {
-        return None;
-    }
+    // Recent Xray also supports address/port/id directly in settings.
+    let (vn, u) = if s.has("address") {
+        (s, s)
+    } else {
+        let vn = s.opt_arr("vnext")?.arr_items().first().filter(|v| v.is_obj())?;
+        let u = vn.opt_arr("users")?.arr_items().first().filter(|v| v.is_obj())?;
+        (vn, u)
+    };
     let ss = ob.opt_obj("streamSettings");
-    let rs = ss.and_then(|x| x.opt_obj("realitySettings"));
 
     let id = u.get_str("id")?;
     let address = vn.get_str("address")?;
     let port = vn.get_int("port")?;
 
-    let fp = rs.map(|r| r.opt_str("fingerprint", "chrome")).unwrap_or_else(|| "chrome".to_string());
-    let pbk = rs.map(|r| r.opt_str("publicKey", "")).unwrap_or_default();
-    let sid = rs.map(|r| r.opt_str("shortId", "")).unwrap_or_default();
-    let sni = rs.map(|r| r.opt_str("serverName", "")).unwrap_or_default();
     let security = ss.map(|x| x.opt_str("security", "none")).unwrap_or_else(|| "none".to_string());
-    let typ = ss.map(|x| x.opt_str("network", "tcp")).unwrap_or_else(|| "tcp".to_string());
+    let mut typ = ss.map(|x| x.opt_str("network", "tcp")).unwrap_or_else(|| "tcp".to_string());
+    let tls = ss.and_then(|x| x.opt_obj("tlsSettings"));
+    let rs = if security == "reality" { ss.and_then(|x| x.opt_obj("realitySettings")) } else { None };
+    let sec_settings = match security.as_str() {
+        "reality" => rs,
+        "tls" => tls,
+        _ => None,
+    };
+    let active_tls = if security == "tls" { tls } else { None };
+    let fp = sec_settings.map(|r| r.opt_str("fingerprint", "chrome")).unwrap_or_else(|| "chrome".to_string());
+    let sni = sec_settings.map(|r| r.opt_str("serverName", "")).unwrap_or_default();
+    let pbk = rs.map(|r| {
+        let password = r.opt_str("password", "");
+        if password.is_empty() { r.opt_str("publicKey", "") } else { password }
+    }).unwrap_or_default();
+    let sid = rs.map(|r| r.opt_str("shortId", "")).unwrap_or_default();
 
+    // Xray accepts both names for the XHTTP transport; Mihomo's URI parser uses xhttp.
+    if typ == "splithttp" {
+        typ = "xhttp".to_string();
+    } else if typ == "raw" {
+        typ = "tcp".to_string();
+    }
+    let mut query = vec![
+        ("encryption", u.opt_str("encryption", "none")),
+        ("flow", u.opt_str("flow", "")),
+        ("fp", fp),
+        ("pbk", pbk),
+        ("security", security),
+        ("sid", sid),
+        ("sni", sni),
+        ("type", typ.clone()),
+    ];
+    if let Some(alpn) = join_alpn(sec_settings) {
+        query.push(("alpn", alpn));
+    }
+    let pins = certificate_pins(active_tls)?;
+    if !pins.is_empty() {
+        query.push(("pcs", pins.join(",")));
+    }
+    if typ == "xhttp"
+        && let Some(xhttp) = ss.and_then(|r| r.opt_obj("xhttpSettings").or_else(|| r.opt_obj("splithttpSettings")))
+    {
+        // The share-link format carries host/path/mode directly and the rest as JSON in extra.
+        // Preserve extra fields before URI deduplication, including padding and XMUX.
+        for key in ["host", "path", "mode"] {
+            if let Some(value) = xhttp.get_str(key) {
+                query.push((key, value));
+            }
+        }
+        // When an explicit extra object is present, Xray replaces the flat
+        // options with it, retaining only the outer host, path and mode.
+        let mut extra = Json::obj();
+        let source = match xhttp.get("extra") {
+            Some(nested @ Json::Obj(_)) => Some(nested),
+            Some(Json::Null) => None,
+            Some(_) => return None,
+            None => Some(xhttp),
+        };
+        if let Some(source) = source {
+            for key in source.keys() {
+                if !matches!(key.as_str(), "host" | "path" | "mode" | "extra")
+                    && let Some(value) = source.get(&key)
+                {
+                    extra.set(key, value.clone());
+                }
+            }
+        }
+        // Mihomo's XHTTP URI parser expects xPaddingBytes as a string.
+        if let Some(Json::Num(value)) = extra.get("xPaddingBytes") {
+            let value = crate::json::fmt_num(*value);
+            extra.set("xPaddingBytes", Json::str(value));
+        }
+        if extra.len() > 0 {
+            query.push(("extra", extra.to_compact()));
+        }
+    }
+
+    let qs: Vec<String> = query.iter().map(|(k, v)| format!("{}={}", k, url_encode(v))).collect();
     Some(format!(
-        "vless://{}@{}:{}?encryption={}&flow={}&fp={}&pbk={}&security={}&sid={}&sni={}&type={}#{}",
+        "vless://{}@{}:{}?{}#{}",
         id,
-        address,
+        uri_host(&address),
         port,
-        u.opt_str("encryption", "none"),
-        u.opt_str("flow", ""),
-        fp,
-        pbk,
-        security,
-        sid,
-        sni,
-        typ,
+        qs.join("&"),
         url_encode_remarks(rem),
     ))
 }
@@ -592,15 +700,39 @@ fn build_xray_hysteria2(ob: &Json, rem: &str) -> Option<String> {
     let tls = stream.opt_obj("tlsSettings");
 
     let mut query: Vec<(String, String)> = Vec::new();
+    if let Some(pin) = single_certificate_pin(tls)? {
+        query.push(("pinSHA256".to_string(), pin));
+    }
+    // A single Xray FinalMask Salamander layer is Hysteria2's ordinary
+    // Salamander obfuscation. Other masks (e.g. XICMP) or composed layers
+    // don't have an equivalent in the target URI; don't emit a plain UDP node.
+    if let Some(mask) = stream.opt_obj("finalmask")
+        && let Some(udp) = mask.opt_arr("udp")
+        && !udp.arr_items().is_empty()
+    {
+        if udp.len() != 1 {
+            return None;
+        }
+        let layer = &udp.arr_items()[0];
+        if layer.opt_str("type", "") != "salamander" {
+            return None;
+        }
+        let opts = layer.opt_obj("settings")?;
+        let password = opts.opt_str("password", "");
+        // Packet-size variant enables Gecko rather than ordinary Salamander.
+        if password.is_empty() || !matches!(opts.opt_str("packetSize", "").trim(), "" | "0" | "0-0") {
+            return None;
+        }
+        query.push(("obfs".to_string(), "salamander".to_string()));
+        query.push(("obfs-password".to_string(), password));
+    }
     if let Some(tls) = tls {
         let sni = tls.opt_str("serverName", "");
         if !sni.is_empty() {
             query.push(("sni".to_string(), sni));
         }
-        if let Some(alpn) = tls.opt_arr("alpn")
-            && let Some(Json::Str(first)) = alpn.arr_items().first()
-        {
-            query.push(("alpn".to_string(), first.clone()));
+        if let Some(alpn) = join_alpn(Some(tls)) {
+            query.push(("alpn".to_string(), alpn));
         }
         if tls.opt_bool("allowInsecure", false) {
             query.push(("insecure".to_string(), "1".to_string()));
@@ -612,11 +744,11 @@ fn build_xray_hysteria2(ob: &Json, rem: &str) -> Option<String> {
     } else {
         format!("?{}", query.iter().map(|(k, v)| format!("{}={}", k, url_encode(v))).collect::<Vec<_>>().join("&"))
     };
-    let auth_prefix = if auth.is_empty() { String::new() } else { format!("{}@", url_encode(&auth)) };
+    let auth_prefix = if auth.is_empty() { String::new() } else { format!("{}@", url_encode_remarks(&auth)) };
     Some(format!(
         "hysteria2://{}{}:{}/{}#{}",
         auth_prefix,
-        address,
+        uri_host(&address),
         port,
         query_string,
         url_encode_remarks(rem),
@@ -645,6 +777,10 @@ fn build_hysteria2(ob: &Json, rem: &str) -> Option<String> {
     let sni = tls.map(|t| t.opt_str("serverName", "")).unwrap_or_default();
 
     let mut query = String::new();
+    if let Some(pin) = single_certificate_pin(tls)? {
+        query.push_str("&pinSHA256=");
+        query.push_str(&url_encode(&pin));
+    }
     if !obfs_type.is_empty() {
         query.push_str("&obfs=");
         query.push_str(&url_encode(&obfs_type));
@@ -652,6 +788,10 @@ fn build_hysteria2(ob: &Json, rem: &str) -> Option<String> {
     if !obfs_password.is_empty() {
         query.push_str("&obfs-password=");
         query.push_str(&url_encode(&obfs_password));
+    }
+    if let Some(alpn) = join_alpn(tls) {
+        query.push_str("&alpn=");
+        query.push_str(&url_encode(&alpn));
     }
     if !sni.is_empty() {
         query.push_str("&sni=");
@@ -665,8 +805,8 @@ fn build_hysteria2(ob: &Json, rem: &str) -> Option<String> {
 
     Some(format!(
         "hysteria2://{}@{}:{}/{}#{}",
-        password,
-        address,
+        url_encode_remarks(&password),
+        uri_host(&address),
         port,
         query_string,
         url_encode_remarks(rem),
@@ -1349,6 +1489,110 @@ fn convert_with_stats(
 #[cfg(test)]
 mod uri_cleanup_tests {
     use super::*;
+
+    #[test]
+    fn xray_hysteria2_preserves_salamander_and_tls_pin() {
+        let pin = "ab".repeat(32);
+        let input = r#"{"protocol":"hysteria","settings":{"address":"192.0.2.2","port":443,"version":2},"streamSettings":{"network":"hysteria","hysteriaSettings":{"auth":"synthetic-auth"},"security":"tls","tlsSettings":{"serverName":"sni.example.invalid","pinnedPeerCertSha256":"PIN"},"finalmask":{"udp":[{"type":"salamander","settings":{"password":"synthetic +/&?@"}}]}}}"#.replace("PIN", &pin);
+        let result = convert(&input, ConvertOps::LINKS);
+        assert!(result.starts_with("hysteria2://"));
+        assert!(result.contains("obfs=salamander"));
+        assert!(result.contains("obfs-password=synthetic+%2B%2F%26%3F%40"));
+        assert!(result.contains(&format!("pinSHA256={pin}")));
+    }
+
+    #[test]
+    fn xray_hysteria2_does_not_turn_unsupported_xicmp_into_plain_udp() {
+        let input = r#"{"protocol":"hysteria","settings":{"address":"192.0.2.2","port":443,"version":2},"streamSettings":{"network":"hysteria","hysteriaSettings":{"auth":"synthetic-auth"},"finalmask":{"udp":[{"type":"xicmp","settings":{"dgram":true}}]}}}"#;
+        assert!(convert(input, ConvertOps::LINKS).is_empty());
+    }
+
+    #[test]
+    fn vless_tls_preserves_certificate_pin_lists_and_rejects_invalid_hashes() {
+        let pin = "ab".repeat(32);
+        let input = r#"{"protocol":"vless","settings":{"vnext":[{"address":"192.0.2.1","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555"}]}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"fingerprint":"edge","pinnedPeerCertSha256":"PIN"},"xhttpSettings":{"mode":"stream-up"}}}"#;
+        let result = convert(&input.replace("PIN", &pin), ConvertOps::LINKS);
+        assert!(result.contains(&format!("pcs={pin}")));
+        let second = "CD:".repeat(31) + "CD";
+        let list = convert(&input.replace("PIN", &format!("{pin},{second}")), ConvertOps::LINKS);
+        assert!(list.contains(&format!("pcs={pin}%2C{}", "cd".repeat(32))));
+        assert!(convert(&input.replace("PIN", "not-a-hash"), ConvertOps::LINKS).is_empty());
+    }
+
+    #[test]
+    fn hysteria2_percent_encodes_auth_without_form_spaces() {
+        let input = r#"{"protocol":"hysteria","settings":{"address":"192.0.2.2","port":443,"version":2},"streamSettings":{"hysteriaSettings":{"auth":"test +/@#?"}}}"#;
+        let result = convert(input, ConvertOps::LINKS);
+        assert!(result.starts_with("hysteria2://test%20%2B%2F%40%23%3F@192.0.2.2:443"));
+        let other = r#"{"protocol":"hysteria2","settings":{"servers":[{"address":"192.0.2.2","port":443,"password":"test +/@#?"}]}}"#;
+        assert!(convert(other, ConvertOps::LINKS).starts_with("hysteria2://test%20%2B%2F%40%23%3F@192.0.2.2:443"));
+    }
+
+    #[test]
+    fn vless_xhttp_preserves_tls_and_transport_before_deduplication() {
+        let one = r#"{"remarks":"same","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"192.0.2.1","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555","encryption":"none"}]}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"fingerprint":"edge","serverName":"sni.example.invalid","alpn":["h2","http/1.1"]},"xhttpSettings":{"host":"host.example.invalid","path":"/a?x=b&c=+","mode":"stream-one","xPaddingBytes":"50-120","xmux":{"maxConcurrency":"4-8"}}}}]}"#;
+        let two = one.replace("stream-one", "stream-up");
+        let input = format!("[{one},{two},{one}]");
+        let result = convert(&input, ConvertOps::LINKS);
+        let lines: Vec<_> = result.lines().collect();
+        assert_eq!(lines.len(), 2, "only identical profiles should deduplicate");
+        for (line, mode) in lines.iter().zip(["stream-one", "stream-up"]) {
+            for field in ["fp=edge", "sni=sni.example.invalid", "alpn=h2%2Chttp%2F1.1",
+                "host=host.example.invalid", "path=%2Fa%3Fx%3Db%26c%3D%2B",
+                "xPaddingBytes%22%3A%2250-120%22", "maxConcurrency%22%3A%224-8%22"] {
+                assert!(line.contains(field), "missing {field}");
+            }
+            assert!(line.contains(&format!("mode={mode}")));
+        }
+    }
+
+    #[test]
+    fn vless_reality_vision_preserves_existing_parameters() {
+        let input = r#"{"remarks":"vision","protocol":"vless","settings":{"vnext":[{"address":"192.0.2.1","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"fingerprint":"qq","serverName":"sni.example.invalid","publicKey":"synthetic-key","shortId":"0123"}}}"#;
+        let result = convert(input, ConvertOps::LINKS);
+        assert!(result.contains("flow=xtls-rprx-vision&fp=qq&pbk=synthetic-key&security=reality&sid=0123&sni=sni.example.invalid&type=tcp"));
+    }
+
+    #[test]
+    fn vless_xhttp_preserves_nested_extra_and_normalizes_numeric_padding() {
+        let input = r#"{"protocol":"vless","settings":{"vnext":[{"address":"192.0.2.1","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555"}]}]},"streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"fingerprint":"qq"},"xhttpSettings":{"mode":"stream-up","xPaddingBytes":"1-2","noGRPCHeader":true,"extra":{"path":"/ignored","xPaddingBytes":120,"xmux":{"maxConnections":2}}}}}"#;
+        let result = convert(input, ConvertOps::LINKS);
+        assert!(result.contains("mode=stream-up"));
+        assert!(result.contains("xPaddingBytes%22%3A%22120%22"));
+        assert!(result.contains("maxConnections%22%3A2"));
+        assert!(!result.contains("noGRPCHeader"));
+        assert!(!result.contains("ignored"));
+    }
+
+    #[test]
+    fn vless_flat_settings_raw_transport_and_reality_password_alias() {
+        let input = r#"{"protocol":"vless","settings":{"address":"2001:db8::1","port":443,"id":"11111111-2222-4333-8444-555555555555","flow":"xtls-rprx-vision"},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"password":"synthetic-new-key","publicKey":"old-key","serverName":"sni.example.invalid","fingerprint":"qq"}}}"#;
+        let result = convert(input, ConvertOps::LINKS);
+        assert!(result.starts_with("vless://11111111-2222-4333-8444-555555555555@[2001:db8::1]:443?"));
+        assert!(result.contains("pbk=synthetic-new-key"));
+        assert!(result.contains("type=tcp"));
+        assert!(!result.contains("old-key"));
+    }
+
+    #[test]
+    fn vless_tls_ignores_inactive_reality_settings() {
+        let input = r#"{"protocol":"vless","settings":{"address":"192.0.2.1","port":443,"id":"11111111-2222-4333-8444-555555555555"},"streamSettings":{"security":"tls","tlsSettings":{"fingerprint":"edge","serverName":"tls.example.invalid"},"realitySettings":{"publicKey":"unused-key","shortId":"0123","serverName":"reality.example.invalid"}}}"#;
+        let result = convert(input, ConvertOps::LINKS);
+        assert!(result.contains("fp=edge"));
+        assert!(result.contains("sni=tls.example.invalid"));
+        assert!(!result.contains("unused-key"));
+        assert!(!result.contains("sid=0123"));
+    }
+
+    #[test]
+    fn hysteria2_preserves_alpn_list_ipv6_and_rejects_multiple_pins() {
+        let input = r#"{"protocol":"hysteria","settings":{"address":"2001:db8::2","port":443,"version":2},"streamSettings":{"hysteriaSettings":{"auth":"synthetic-auth"},"tlsSettings":{"alpn":["h3","custom"],"pinnedPeerCertSha256":"PIN"}}}"#;
+        let pin = "ab".repeat(32);
+        let result = convert(&input.replace("PIN", &pin), ConvertOps::LINKS);
+        assert!(result.starts_with("hysteria2://synthetic-auth@[2001:db8::2]:443/"));
+        assert!(result.contains("alpn=h3%2Ccustom"));
+        assert!(convert(&input.replace("PIN", &format!("{pin},{pin}")), ConvertOps::LINKS).is_empty());
+    }
 
     #[test]
     fn uri_extracts_supported_xray_hysteria2_and_drops_config_metadata() {

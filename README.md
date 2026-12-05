@@ -76,7 +76,7 @@ Conversion runs on a fetched profile, on a local file, or on stdin. A convert mo
 
 * `raw` - return the response as is, no conversion
 * `b64` - same, but decode Base64 if needed
-* `uri` - convert supported Xray outbounds to `vless`/`vmess`/`trojan`/`hy2`/`ss`/`tuic` links (default). All convertible outbounds/servers are emitted; unsupported outbounds and non-URI config sections (routing, DNS, inbounds, etc.) are discarded. Exact duplicate URI lines are removed while preserving order. Xray `hysteria` with `version: 2` is converted to a Hysteria 2 URI.
+* `uri` - convert supported Xray outbounds to `vless`/`vmess`/`trojan`/`hy2`/`ss`/`tuic` links (default). All convertible outbounds/servers are emitted; unsupported outbounds and non-URI config sections (routing, DNS, inbounds, etc.) are discarded. Exact duplicate URI lines are removed while preserving order. Xray `hysteria` with `version: 2` is converted to a Hysteria 2 URI, including a single UDP Salamander FinalMask and a single TLS SHA-256 certificate pin. Hysteria 2 outbounds with other or combined UDP masks (e.g. XICMP or Gecko) or multiple certificate pins are skipped rather than exported as a different connection.
 * `sb` - convert Xray configs to a merged sing-box config (unsupported outbounds are skipped)
 
 Combine `sb` and `uri` to get only sing-box-compatible URIs: unsupported outbounds are dropped and vless flow is normalized to a sing-box-valid form.
