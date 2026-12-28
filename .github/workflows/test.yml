@@ -1,0 +1,79 @@
+name: test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/vendor
+      - run: pip install cryptography PyYAML
+      - name: Build
+        run: |
+          sh scripts/build.sh gcc hpwnr
+          sh scripts/build.sh gcc hpwnr-nonet -DHPWNR_NO_NET
+          sh scripts/build.sh gcc hpwnr_pw -DHPWNR_TESTING -DHPWNR_TEST_WIN_PATHS
+          sh scripts/build.sh gcc libhpwnr.so -shared -fPIC -fvisibility=hidden -DHPWNR_EXPORT -Dmain=hpwnr_main
+      - name: Tests
+        working-directory: tests
+        run: |
+          python3 ci_test.py
+          python3 sources_test.py
+          python3 rules.py ../hpwnr
+          python3 modules.py
+          python3 clitest.py ../hpwnr ../hpwnr-nonet ../hpwnr_pw
+          python3 bridgetest.py ../hpwnr
+          python3 httptest.py ../hpwnr
+          python3 proxytest.py ../hpwnr
+          python3 timeouts.py
+          gcc -o libtest libtest.c -I../src -I../src/core -L.. -lhpwnr -pthread -Wl,-rpath,'$ORIGIN/..'
+          ./libtest
+          sh ../scripts/build.sh gcc ../libhpwnr.so -shared -fPIC -fvisibility=hidden -DHPWNR_EXPORT -DHPWNR_JNI -Dmain=hpwnr_main -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux"
+          javac -d jt ../android/Hpwnr.java JniTest.java
+          java -Xcheck:jni -Djava.library.path=.. -cp jt JniTest
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/vendor
+      - run: pip install cryptography PyYAML
+      - name: Build with AddressSanitizer and UndefinedBehaviorSanitizer
+        run: |
+          export FLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined" LDGC="-fsanitize=address,undefined"
+          sh scripts/build.sh gcc hpwnr_asan
+          sh scripts/build.sh gcc libhpwnr_asan.so -shared -fPIC -fvisibility=hidden -DHPWNR_EXPORT -Dmain=hpwnr_main
+      - name: Tests
+        working-directory: tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          HPWNR_TEST_NO_OOM: 1
+        run: |
+          python3 clitest.py ../hpwnr_asan
+          python3 bridgetest.py ../hpwnr_asan
+          python3 httptest.py ../hpwnr_asan
+          python3 proxytest.py ../hpwnr_asan
+          python3 formats.py ../hpwnr_asan
+          gcc -o libtest libtest.c -I../src -I../src/core -L.. -l:libhpwnr_asan.so -pthread -fsanitize=address -Wl,-rpath,'$ORIGIN/..'
+          ./libtest
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/vendor
+      - name: Build the fuzzer
+        run: |
+          export FLAGS="-O1 -g -fno-omit-frame-pointer" LDGC=
+          EXTRA_SRC=tests/fuzz.c sh scripts/build.sh clang fuzz_hpwnr -fsanitize=fuzzer,address,undefined -DHPWNR_EXPORT -Dmain=hpwnr_main
+      - name: Run it for two minutes
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          mkdir -p corpus
+          ./fuzz_hpwnr -max_total_time=120 -max_len=4096 -timeout=10 corpus

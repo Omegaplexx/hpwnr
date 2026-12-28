@@ -1,0 +1,11 @@
+name: Fetch Mbed TLS
+description: Restores or downloads third_party/mbedtls
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6
+      with:
+        path: third_party/mbedtls
+        key: mbedtls-${{ hashFiles('scripts/vendor.sh') }}
+    - shell: bash
+      run: sh scripts/vendor.sh

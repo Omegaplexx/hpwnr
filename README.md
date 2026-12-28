@@ -1,312 +1,312 @@
 # hpwnr
 
-Command-line version of [Happwner](https://github.com/Omegaplexx/Happwner). A **Happ** and **v2RayTun** subscription-link decryptor/encryptor that can fetch, decrypt, encrypt, and convert proxy profiles. It is available as both a CLI tool and a Rust library, built on a from-scratch reimplementation of the Happ and v2RayTun crypto.
-
-Developed by slavrom21 & Omegaplex
-
-
-## Features
-
-* Decrypt `happ://crypt*/` links. Supported formats: `crypt5`, `crypt4`, `crypt3`, `crypt2`, `crypt`
-* Decrypt `v2raytun://crypt/` links. Supported keys: `crypt3`, `crypt4`, `key3`
-* Encrypt plaintext back into any of those formats
-* Resolve wrapper/redirect links: `happ://add/`, `v2raytun://import/`, `incy://add/`, `incy://import/`, and `happ://` or `v2raytun://` links embedded in `http(s)` URLs
-* Fetch subscription profiles over HTTP with User-Agent, X-HWID, and arbitrary custom request headers; automatically decrypt the AES-128-GCM body layer *(full build only, see [Variants](#variants))*
-* Convert Xray configs into `vless`/`vmess`/`trojan`/`hy2`/`ss`/`tuic` links, or into a merged **sing-box** config
-
-
-## Variants
-
-hpwnr builds in two flavors, selected with a Cargo feature:
-
-* **full** (default) — everything above, including HTTP fetch and AES-128-GCM response decryption. Uses rustls/ring.
-* **lite** (`--no-default-features`) — crypt/decrypt and convert only, with the whole network stack removed: no fetch, no AES response layer, and no request-header handling. It has no C dependencies, which makes it roughly a third of the size (~0.8 MB vs ~2.1 MB) and portable to far more targets.
-
-```bash
-cargo build --release                        # full
-cargo build --release --no-default-features  # lite
-```
-
-The default features enable `fetch`. Dropping default features gives the lite build.
-
+A command-line tool for decrypting links and proxy subscriptions, fetching and converting Xray profiles.
 
 ## Usage
 
-`hpwnr <link> <arguments>`
-
-Use `h` or `help` to show the help page. The argument order and leading hyphens do not matter, so `h`, `-h`, `--help` all work.
-
-### Supported URLs
-
-* `https://…` - a regular HTTPS URL
-* `happ://crypt…` - an encrypted Happ link
-* `v2raytun://crypt/…` - an encrypted v2RayTun link
-* `happ://add…`, `v2raytun://import…`, `incy://add…`, `incy://import…` - the Happ/v2RayTun/INCY "open-in" deeplinks
-* `https://somesite.com/happ%3A%2F%2Fcrypt…` - an encrypted Happ link embedded in an HTTPS URL
-* `https://somesite.com/mysub?key=key[01-10]` - a URL with a `key` parameter. In fetch mode, if the server returns an `Encrypt-Tag` header, the response body is decrypted automatically (AES-128-GCM) with that key
-
-### Arguments
-
-#### Decryption
-
-No arguments needed. Use `hpwnr <crypt link>` to decrypt.
-
-#### Encryption
-
-* `crypt` / `crypt[2-5]` - encrypt the given text into the matching `happ://crypt*` format. `crypt5` is the default. Works only with decrypted text
-* `crypt5old` / `crypt5legacy` - encrypt with the legacy `crypt5` layout; plain `crypt5` uses the new salted+XOR layout. Both decrypt automatically
-* `v2` / `v2r` / `v2ray` / `v2raytun` - encrypt into `v2raytun://crypt` format. The default key is `crypt3`. Works only with decrypted text
-* `crypt3` / `crypt4` / `key3` - pick the v2RayTun key (use after the `v2` argument)
-
-#### Fetching
-
-*Full build only (omitted from the lite variant).*
-
-A link is fetched when you pass `fetch`, `hwid`, `ua`, or `header`, or when a convert mode (`sb`/`uri`/`b64`/`raw`) follows an `http(s)` URL. It is resolved and decrypted first if needed, then requested.
-
-* `fetch` - fetch the link with no extra headers
-* `hwid <value>` - fetch and send the `X-HWID` header. Usually paired with `ua`
-* `ua <happ / incy / v2 / "MyCustomUA">` - fetch and send the `User-Agent` header. Aliases: `happ` → `Happ/4.6.0`, `incy` → `INCY/3.7.0`, `v2` / `v2r` / `v2ray` / `v2raytun` → `v2raytun/android`
-* `header <name> <value>` - add any HTTP request header. Repeat it to send multiple headers, e.g. `header X-Device-Model "Pixel 8" header X-Device-OS Android`. Custom header entries are sent after the built-in `ua`/`hwid` entries.
-* `stdout` - always print fetched output to the console, even when it exceeds 15000 characters; without this flag, large outputs are saved to a file.
-
-#### Conversion
-
-Conversion runs on a fetched profile, on a local file, or on stdin. A convert mode after an `http(s)` URL fetches that URL first; after a local path it converts the file; with no positional input it reads stdin.
-
-* `raw` - return the response as is, no conversion
-* `b64` - same, but decode Base64 if needed
-* `uri` - convert supported Xray outbounds to `vless`/`vmess`/`trojan`/`hy2`/`ss`/`tuic` links (default). All convertible outbounds/servers are emitted; unsupported outbounds and non-URI config sections (routing, DNS, inbounds, etc.) are discarded. Exact duplicate URI lines are removed while preserving order. Xray `hysteria` with `version: 2` is converted to a Hysteria 2 URI.
-* `sb` - convert Xray configs to a merged sing-box config (unsupported outbounds are skipped)
-
-Combine `sb` and `uri` to get only sing-box-compatible URIs: unsupported outbounds are dropped and vless flow is normalized to a sing-box-valid form.
-
-#### Output
-
-* A fetched response prints when it is small; over 15000 characters it is written to `hpwnresp_<domain>.txt` instead, overwritten on each run. Add `stdout` to always print fetched output.
-* Converting a local file writes a sibling copy `<name>_<mode>.<ext>`, where `<mode>` is `sb`, `uri`, `b64`, or `sb+uri`, replacing any existing mode suffix.
-* Everything else (decryption, encryption, stdin conversion, small responses) prints to stdout.
-
-### Usage examples
-
-#### Decryption
-
+```sh
+hpwnr <source> <operations> [options]
 ```
-# Happ
-hpwnr happ://crypt5/…
-hpwnr happ://crypt4/…
-
-# v2RayTun
-hpwnr v2raytun://crypt/…
+```sh
+hpwnr v   # print version
+hpwnr h   # print help
 ```
 
-#### Encryption
+## Decryption
 
+Decrypt the subscription link:
+
+```sh
+hpwnr happ://crypt5/...
+hpwnr v2raytun://crypt/...
+hpwnr incy://crypt1/...
+
+# output
+https://example.com/sub
 ```
-# Happ (crypt5 by default, or pick a format)
-hpwnr https://example.com/sub
-hpwnr https://example.com/sub crypt4
-hpwnr https://example.com/sub crypt5old   # legacy crypt5 layout
 
-# v2RayTun (crypt3 by default, or pick a key)
-hpwnr https://example.com/sub v2
-hpwnr https://example.com/sub v2r crypt4
-```
+Supported schemes:
+* **Happ**
+  * Links: `happ://crypt5` (salted/legacy), `crypt4`, `crypt3`, `crypt2`, `crypt`
+  * Profiles: `key[01–90]`
+  * Intents: `happ://add`, `happ://import`
+* **v2RayTun**
+  * Links: `v2raytun://crypt` (`crypt3`, `crypt4`, `key3`)
+  * Intents: `v2raytun://import`
+* **INCY**
+  * Links: `incy://crypt1`
+  * Intents: `incy://add`, `incy://import`
+* **Other**
+  * Crypt links wrapped in HTTPS: `https://somesite.com/?sub=happ%3A%2F%2Fcrypt5...`
+  * Base64-encoded crypt links in intents: `happ://import/<crypt5-in-base64>`
 
-#### Fetching
+## Fetch
 
-```
+Download subscription:
+
+```sh
 hpwnr https://example.com/sub fetch
-hpwnr https://example.com/sub hwid abc123
-hpwnr https://example.com/sub hwid abc123 ua happ
-hpwnr https://example.com/sub ua "Happ/4.8.0/Android/17921395329952009531" header x-device-os Android header x-ver-os 17 header x-device-model WKL-AN80 header x-device-locale ru uri
-hpwnr https://example.com/sub uri stdout
 ```
 
-#### Conversion
+Any following argument auto-enables fetch mode, even if there's  no `fetch` in the command:
+* `full` - save HTTP headers with the response body
+* `sb`/`mh`/`uri`/`b64` - [convert](#conversion) to the specified format
+* `hwid VALUE`/`x-hwid VALUE` - send custom Hardware ID
+* `ua VALUE`/`user-agent VALUE` - send custom User-Agent. Built-in values:
+  * `happ` - alias for `Happ/4.13.0`. Used as default if UA is not specified
+  * `v2`/`v2raytun` - alias for `v2raytun/android`
+  * `incy` - alias for `INCY/4.0.3`
+* `header NAME VALUE` - send custom HTTP header
 
+```sh
+hpwnr https://example.com/sub full                    # fetch full server response
+hpwnr https://example.com/sub hwid 123abc             # fetch using given HWID and default UA
+hpwnr https://example.com/sub hwid 123abc ua incy     # fetch using given HWID and UA
+hpwnr https://example.com/sub header X-Device-Model "Pixel 8" header X-Ver-OS 15    # fetch using custom headers
 ```
-# fetch + convert
-hpwnr https://example.com/sub sb
-hpwnr https://example.com/sub hwid 1234 ua v2 sb
-hpwnr https://example.com/sub hwid 1234 ua happ sb uri
 
-# local file / stdin (no fetch)
-hpwnr subscription.txt sb
-cat subscription.txt | hpwnr uri
+## Conversion
+
+Convert a remote Xray subscription or a local file:
+
+```sh
+hpwnr https://example.com/sub sb         # fetch and convert to sing-box JSON
+hpwnr xray_subscription.txt mh           # convert to Mihomo YAML
+hpwnr xray_subscription.txt sb uri       # convert to URIs compatible with sing-box
+hpwnr xray_subscription.txt mh uri b64   # convert to URIs compatible with Mihomo, encode with Base64
 ```
+
+| Argument | Format |
+|---|---|
+| `sb`, `sing-box`, `singbox` | sing-box-compatible JSON |
+| `mh`, `mihomo` | Mihomo-compatible YAML |
+| `uri` | Proxy share links |
+| `b64`, `base64` | Encode with Base64 |
+
+* `sb` and `mh` cannot be combined
+* `uri` and `b64` are optional and can be combined with `sb`/`mh`
+* only Xray subscriptions can be converted
+* all arguments are order-independent
+
+Not every profile can be converted. Unsupported or unrepresentable nodes will be skipped with a warning. For details, see [Happwner's conversion limitations](https://github.com/Omegaplexx/Happwner/blob/main/conversion_limitations.md).
+
+## Bridge
+
+A local HTTP server that fetches a subscription and returns it to requesting app:
+
+```sh
+hpwnr bridge
+hpwnr server
+
+# output
+Listening on 127.0.0.1:8166
+```
+
+Choose a port, or let the OS select one:
+
+```sh
+hpwnr bridge 1234
+hpwnr bridge 0
+```
+
+To make it available on the local network:
+
+```sh
+hpwnr bridge lan
+hpwnr bridge lan 1234
+```
+
+Use `bridgelink` to generate a bridge URL without fetching the subscription:
+
+```sh
+hpwnr https://example.com/sub hwid 123abc sb bridgelink
+
+# output
+http://127.0.0.1:8166/url=https%3A%2F%2Fexample.com%2Fsub&hwid=123abc&f=sb
+```
+
+`bridgehost HOST` changes the host embedded in generated bridge links.
+
+```sh
+hpwnr https://example.com/sub hwid 123abc sb bridgehost 1.2.3.4 bridgelink
+
+# output
+http://1.2.3.4:8166/url=https%3A%2F%2Fexample.com%2Fsub&hwid=123abc&f=sb
+```
+
+The bridge can be stopped with Ctrl+C, SIGTERM, or by writing `stop` followed by a newline to its standard input.
+
+## Output and files
+
+Results are normally written to stdout or saved to file if the output is too long. Use `stdout` to force terminal output and `output FILE` to choose a filename:
+
+```sh
+hpwnr profile.json uri stdout
+hpwnr profile.json sb output config.json
+```
+
+Use both to save and print the result:
+
+```sh
+hpwnr profile.json mh output config.yaml stdout
+```
+
+Warnings and errors are written to stderr. Errors produce a non-zero exit status; warnings may accompany a successful partial conversion. Automatically generated output names include the source name or domain and the selected format.
+
 
 
 ## Build
 
-```bash
-cargo build --release                        # full, binary at target/release/hpwnr
-cargo build --release --no-default-features   # lite (see Variants)
+The build script is `scripts/build.sh` and takes a compiler, output path, optional preset, and compiler flags:
+
+```sh
+sh scripts/build.sh <compiler> <output> [preset=<name>] [flags]
 ```
 
-Cross-compile with [`cross`](https://github.com/cross-rs/cross), which supplies the per-target toolchains (including the Android NDK):
+The script detects the build host and selects appropriate compiler and linker flags. Use a compiler and toolchain installed for the target platform.
 
-```bash
-cross build --release --target aarch64-linux-android
-cross build --release --target x86_64-unknown-linux-musl
-# Full, statically linked ARMv5 build
-cross build --release --target armv5te-unknown-linux-musleabi
+### Linux
+
+```sh
+sh scripts/build.sh gcc hpwnr-linux
+# or
+sh scripts/build.sh clang hpwnr-linux
 ```
 
-The release profile is size-optimized and stripped; musl targets are statically linked. Add `--no-default-features` to any of these commands to build the lite variant instead.
+### macOS
 
-### Supported platforms
+Use Apple Clang or another installed Clang toolchain:
 
-Full and lite builds share these targets: musl Linux (`x86_64`/`i686`/`aarch64`/`armv7`/`armv5`/`riscv64`), Windows (gnu/MinGW, `x86_64` and `i686`), Android (`aarch64`/`armv7`/`x86_64`/`i686`), and macOS and iOS (linked on a Mac). Lite also builds for ARMv6 (`arm-unknown-linux-musleabihf`) and WebAssembly (`wasm32-wasip1`). Linux musl binaries, including full ARMv5, are statically linked.
-
-Two manual GitHub Actions workflows build both variants for all of these targets. `.github/workflows/release.yml` publishes them to a GitHub Release, with assets named `hpwnr-<platform>` (full) and `hpwnr-lite-<platform>` (lite). `.github/workflows/build.yml` builds without releasing: by default it uploads each binary as its own artifact, or, with its `individual_binaries` option turned off, collects them into two zip archives (`hpwnr_v<version>` and `hpwnr-lite_v<version>`).
-
-
-## Library usage
-
-```toml
-[dependencies]
-hpwnr = "1.0.3"
+```sh
+sh scripts/build.sh clang hpwnr-macos
 ```
 
-```rust
-use hpwnr::{decrypt, encrypt_happ, encrypt_crypt5_legacy, encrypt_v2, fetch, fetch_with_headers, unwrap_link, inspect, convert, ConvertOps, HappMode, V2Key};
+### Windows with MSYS2
 
-let link  = encrypt_happ(HappMode::Crypt5, "https://example.com/sub")?; // crypt5 = new salted layout
-let old   = encrypt_crypt5_legacy("https://example.com/sub")?;          // legacy crypt5 layout
-let plain = decrypt(&link)?;                        // happ and v2raytun
-let real  = unwrap_link("happ://add/…");            // resolve wrappers/redirects
-let body  = fetch(&plain, "happ", "HWID123")?;      // download + strip AES-GCM
-let custom = fetch_with_headers(&plain, &[("X-Device-OS".into(), "Android".into())])?;
-let info  = inspect(&link);                         // classify without decrypting
-let norm  = convert(subscription, ConvertOps::ALL); // JSON outbounds -> proxy URIs
-let sb    = convert(subscription, ConvertOps::SINGBOX | ConvertOps::BASE64); // Xray -> sing-box
-# let subscription = "";
-# Ok::<(), hpwnr::Error>(())
+Run from an MSYS2 MinGW64 shell with GCC, Bash, and Python installed:
+
+```sh
+export PATH=/usr/bin:/mingw64/bin:$PATH
+sh scripts/build.sh gcc hpwnr-windows-x64.exe
 ```
 
-For pasted input, `resolve_and_decrypt` unwraps any wrapper/embedded link then decrypts, returning `Ok(None)` if the result is not an encrypted link:
+The POSIX shell script must be invoked through MSYS2 from PowerShell, for example:
 
-```rust
-use hpwnr::resolve_and_decrypt;
-
-if let Some(plain) = resolve_and_decrypt("happ://add/…")? {
-    println!("{plain}");
-}
-# Ok::<(), hpwnr::Error>(())
+```powershell
+$root = (Get-Location).Path.Replace('\','/') -replace '^([A-Za-z]):','/$1'
+& 'C:\msys64\usr\bin\bash.exe' -lc "cd '$root'; export PATH=/mingw64/bin:/usr/bin:`$PATH; sh scripts/build.sh gcc hpwnr-windows-x64.exe"
 ```
 
-All fallible calls return `Result<T, hpwnr::Error>`; `Error` is a plain `enum` you can `match` on. `ConvertOps` values (`LINKS`, `BASE64`, `ALL`, `SINGBOX`) combine with `|`.
+The script adds the Windows system libraries required by the TLS certificate handling. For a cross-build, provide a compiler/toolchain configured for the target and ensure its system libraries and certificate roots are available; the script does not install a cross-toolchain.
 
-The `fetch`, `fetch_with_headers`, and `decrypt_response_body` functions, along with the `AesGcm` / `AesTagLen` / `Http` error variants, require the default `fetch` feature. For a library without the bundled HTTP/TLS stack (matching the lite CLI variant), disable it:
+The first full build downloads and verifies Mbed TLS 4.3.0. To use an existing copy of that release instead, set `MBEDTLS_DIR`:
 
-```toml
-[dependencies]
-hpwnr = { version = "1.0.3", default-features = false }
+```sh
+MBEDTLS_DIR=/path/to/mbedtls sh scripts/build.sh gcc hpwnr
 ```
 
-Every public item is documented; run `cargo doc --open` for the full API reference.
+### Modular builds
 
-> **Note:** the crate exposes a Rust API. To call it from another language, run the CLI binary as a subprocess (see [Calling from other languages](#calling-from-other-languages)).
+Build profiles can omit features and their source files:
 
-
-## Calling from other languages
-
-hpwnr ships as a Rust library, but the CLI binary doubles as a language-agnostic backend: spawn it as a subprocess, pass each link or value as its own argument (or pipe a subscription blob to stdin), and read the result from stdout.
-
-**Contract**
-
-* The result (decrypted URL, encrypted link, or converted config) is written to **stdout**.
-* Errors are written to **stderr**, prefixed with `error:`, with **exit code 1**; success is exit code 0.
-* Pass each link/value as one argument, and prefer the argv/exec form (arrays, `ProcessBuilder`, `ArgumentList`) over a shell command string so that `?`, `&`, and `%` inside URLs need no escaping.
-* Convert a blob you already have by piping it to stdin: `… | hpwnr sb`.
-* By default, a *fetched* response over 15000 characters is written to `hpwnresp_<domain>.txt` in the working directory (the path is echoed to stderr as `saved to: …`). Pass `stdout` to print it instead. Decrypt, encrypt, and local/stdin conversion print to stdout.
-
-**Python**
-
-```python
-import subprocess
-
-def hpwnr(*args, stdin=None):
-    r = subprocess.run(["hpwnr", *args], input=stdin,
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip())
-    return r.stdout.strip()
-
-url  = hpwnr("happ://crypt5/…")                    # decrypt
-link = hpwnr("https://example.com/sub", "crypt4")  # encrypt
-sb   = hpwnr("sb", stdin=open("sub.txt").read())   # convert a blob to sing-box
+```sh
+sh scripts/build.sh gcc hpwnr-convert preset=convert
+sh scripts/build.sh gcc hpwnr-keys preset=keys
+sh scripts/build.sh gcc hpwnr-no-network -DHPWNR_NO_NET
+sh scripts/build.sh gcc hpwnr-mihomo preset=convert -DHPWNR_NO_SINGBOX -DHPWNR_NO_URI
+sh scripts/build.sh gcc hpwnr-singbox preset=convert -DHPWNR_NO_MIHOMO -DHPWNR_NO_URI
 ```
 
-**Node.js**
+Put the preset immediately after the output path. Without a preset the build includes all features.
 
-```javascript
-const { execFileSync } = require("node:child_process");
+The GitHub Actions `build` workflow accepts platform groups, a target triple or a JSON build matrix. It can be called from other repositories and supports output types, presets, custom compilers and SDK setup. See [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md) for inputs and usage.
 
-const hpwnr = (args, stdin) =>
-  execFileSync("hpwnr", args, { input: stdin, encoding: "utf8" }).trim();
+| Preset | Features |
+|---|---|
+| `full` | All features (default) |
+| `convert` | URI, sing-box, Mihomo and Base64 conversion; no network or link encryption; no Mbed TLS |
+| `keys` | Happ (including keyNN), v2RayTun and INCY encryption/decryption; no network or conversion |
+| `no-convert` | All features except conversion |
+| `no-keys` | Network and converters, without Happ (including keyNN), v2RayTun or INCY |
 
-const url  = hpwnr(["happ://crypt5/…"]);
-const link = hpwnr(["https://example.com/sub", "crypt4"]);
-const sb   = hpwnr(["sb"], subscriptionText);
+The `convert` preset omits certificate parsing and verification through Mbed TLS. Nodes requiring those checks are refused when their settings cannot be verified. Use `preset=no-keys -DHPWNR_NO_NET` to retain certificate validation without networking or link encryption.
+
+| Define | Disabled feature |
+|---|---|
+| `HPWNR_NO_NET` | Fetching, TLS, and bridge support |
+| `HPWNR_NO_BRIDGE` | HTTP bridge |
+| `HPWNR_NO_URI` | URI conversion |
+| `HPWNR_NO_SINGBOX` | sing-box conversion |
+| `HPWNR_NO_MIHOMO` | Mihomo conversion |
+| `HPWNR_NO_BASE64` | Base64 conversion and input unwrapping |
+| `HPWNR_NO_HAPP` | All Happ support: crypt/crypt2/crypt3/crypt4, crypt5, keyNN |
+| `HPWNR_NO_CRYPT5` | Happ crypt5 support |
+| `HPWNR_NO_CRYPT1_4` | Happ crypt/crypt2/crypt3/crypt4 support |
+| `HPWNR_NO_V2RAYTUN` | v2RayTun support |
+| `HPWNR_NO_INCY` | INCY support |
+| `HPWNR_NO_HELP` | Embedded CLI help text |
+
+Multiple `-D` flags can be combined with a preset. Disabling Base64 also disables networking, URI output and link encryption because they require it. The resulting binary's `-h` output identifies features omitted from that build.
+
+PSL is always included when networking is enabled. Path handling follows the compiler's target platform automatically, including cross-builds. The former PSL/path override switches are removed. Derived `HPWNR_CFG_*` macros select shared sources and cryptographic dependencies internally and are not user configuration.
+
+Test builds can use `-DHPWNR_TESTING` with `HPWNR_TEST_WIN_PATHS`, `HPWNR_TEST_CONNECT_MS`, `HPWNR_TEST_READ_MS`, `HPWNR_TEST_BRIDGE_HEAD_MS`, or `HPWNR_TEST_BRIDGE_FETCH_MS`. These overrides are rejected unless `HPWNR_TESTING` is set; normal builds use fixed timeouts. Library callers retain the runtime timeout settings in `hpwnr_settings`.
+
+### Library and JNI builds
+
+For a static library (including the selected Mbed TLS objects), use:
+
+```sh
+HPWNR_BUILD=static AR=ar sh scripts/build.sh gcc dist/libhpwnr.a
 ```
 
-**Java**
+Use `HPWNR_BUILD=shared` for a shared library. Both modes accept the same presets and flags. The public C API is `src/core/hpwnr_lib.h`; match the consumer's architecture, ABI and runtime. Add `-DHPWNR_JNI` for Android JNI (API 24+).
 
-```java
-static String hpwnr(String... args) throws IOException, InterruptedException {
-    var cmd = new ArrayList<String>(List.of("hpwnr"));
-    cmd.addAll(List.of(args));
-    Process p = new ProcessBuilder(cmd).start();
-    byte[] out = p.getInputStream().readAllBytes();   // stdout
-    byte[] err = p.getErrorStream().readAllBytes();   // stderr (always small)
-    if (p.waitFor() != 0) throw new IOException(new String(err).strip());
-    return new String(out).strip();
-}
+## Tests
 
-String url  = hpwnr("happ://crypt5/…");
-String link = hpwnr("https://example.com/sub", "crypt4");
+Run the tests from the `tests` directory. Available suites cover CLI behavior, HTTP fetching, proxies, bridge behavior, module selection, and build rules. For example:
+
+```sh
+python rules.py ../hpwnr
+python clitest.py ../hpwnr
+python httptest.py ../hpwnr
+python proxytest.py ../hpwnr
+python bridgetest.py ../hpwnr
+python modules.py
 ```
 
-**C#**
+Some suites require Python packages such as `cryptography` and local network access for their test servers.
 
-```csharp
-using System.Diagnostics;
+## Encryption
 
-static string Hpwnr(string[] args, string? stdin = null) {
-    var psi = new ProcessStartInfo("hpwnr") {
-        RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-    };
-    foreach (var a in args) psi.ArgumentList.Add(a);
-    using var p = Process.Start(psi)!;
-    if (stdin is not null) { p.StandardInput.Write(stdin); p.StandardInput.Close(); }
-    string outp = p.StandardOutput.ReadToEnd();
-    string errp = p.StandardError.ReadToEnd();
-    p.WaitForExit();
-    if (p.ExitCode != 0) throw new Exception(errp.Trim());
-    return outp.Trim();
-}
+These commands are mainly useful for compatibility testing and debugging. Examples:
 
-string url  = Hpwnr(new[] { "happ://crypt5/…" });
-string link = Hpwnr(new[] { "https://example.com/sub", "crypt4" });
+```sh
+# Happ
+hpwnr https://example.com/sub happ            # happ://crypt5/...
+hpwnr https://example.com/sub happ crypt4     # happ://crypt4/...
+hpwnr https://example.com/sub crypt3          # happ://crypt3/...
+
+# v2RayTun
+hpwnr https://example.com/sub v2              # v2raytun://crypt/ with crypt3 scheme
+hpwnr https://example.com/sub v2 crypt4       # v2raytun://crypt/ with crypt4 scheme
+hpwnr https://example.com/sub v2raytun key3   # v2raytun://crypt/ with key3 scheme
+
+# INCY
+hpwnr https://example.com/sub incy                     # incy://crypt1/...
+hpwnr https://example.com/sub incy name "Crappy VPN"   # incy://crypt1/ with provider name
 ```
 
-**C / C++**
+The `key01`–`key90` words encrypt subscription text using AES-128-GCM. `decrypt` works with encrypted files, or text. A specific key can be supplied when decrypting:
 
-```c
-// popen captures stdout; stderr stays on the parent. For stdin input or robust
-// error capture, use pipe() + fork() + execvp() instead of a shell string.
-FILE *p = popen("hpwnr 'happ://crypt5/…'", "r");   // quote args in shell form
-char out[65536];
-size_t n = fread(out, 1, sizeof out - 1, p);
-out[n] = '\0';
-int rc = pclose(p);                                 // rc != 0 => error
+```sh
+hpwnr subscription.txt key03
+hpwnr encrypted_with_key03.txt decrypt          # try key03, else all known keys
+hpwnr encrypted_with_key03.txt decrypt key07    # try key07 only
 ```
 
-Any language that can spawn a process and read stdout works the same way (Go `os/exec`, Ruby `Open3`, PHP `proc_open`, and so on).
+When no key is specified, the program may try the available keys and recognize Base64-wrapped input.
 
+## Third-party software
 
-## License
-
-Provided as is, without warranty. Use it only for legal analysis, interoperability, research, and education, and only with data you are entitled to access. Happ, v2RayTun, and related names may be protected by third-party rights; this project is not affiliated with their owners.
+Full network builds use [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 4.3.0 (Apache-2.0). See the source tree and included third-party notices for licensing details.

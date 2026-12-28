@@ -1,2 +1,3 @@
-# Auto detect text files and perform LF normalization
 * text=auto
+*.sh text eol=lf
+/scripts/mbedtls_sources.txt text eol=lf

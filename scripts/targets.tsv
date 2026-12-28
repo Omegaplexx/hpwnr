@@ -1,0 +1,25 @@
+# name<TAB>compiler-target<TAB>kind<TAB>group<TAB>smoke-runner
+windows-x64	x86_64-windows-gnu	mingw64	windows	windows-latest
+windows-x86	x86-windows-gnu	mingw32	windows	windows-latest
+windows-arm64	aarch64-windows-gnu	win64	windows	windows-11-arm
+linux-x64	x86_64-linux-musl	unix	linux	ubuntu-24.04
+linux-x86	x86-linux-musl	unix	linux	-
+linux-arm64	aarch64-linux-musl	unix	linux	ubuntu-24.04-arm
+linux-arm	arm-linux-musleabihf	unix	linux	-
+linux-armv5	arm-linux-musleabi	armv5	linux	-
+linux-riscv64	riscv64-linux-musl	unix	linux	-
+macos-x64	x86_64-macos.10.13	mac	macos	macos-15-intel
+macos-arm64	aarch64-macos.11.0	mac	macos	macos-latest
+linux-s390x	s390x-linux-musl	unix	linux	-
+linux-ppc64le	powerpc64le-linux-musl	unix	linux	-
+linux-loong64	loongarch64-linux-musl	unix	linux	-
+freebsd-x64	x86_64-freebsd	freebsd	bsd	-
+freebsd-arm64	aarch64-freebsd	freebsd	bsd	-
+netbsd-x64	x86_64-netbsd	unix	bsd	-
+netbsd-arm64	aarch64-netbsd	unix	bsd	-
+openbsd-x64	x86_64-openbsd	unix	bsd	-
+wasm	wasm32-wasi	wasm	-	-
+android-arm64	aarch64-linux-android	android	android	-
+android-arm	armv7a-linux-androideabi	android	android	-
+android-x64	x86_64-linux-android	android	android	-
+android-x86	i686-linux-android	android	android	-

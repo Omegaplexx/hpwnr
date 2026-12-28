@@ -3,168 +3,280 @@ name: build
 on:
   workflow_dispatch:
     inputs:
-      individual_binaries:
-        description: "Upload each binary on its own instead of two zip archives"
-        required: false
-        default: true
+      all:
+        description: All platforms
         type: boolean
-
-permissions:
-  contents: read
-
-# Manual trigger only. Builds both variants for every supported platform, with no GitHub Release.
-#   full  - the complete tool: crypt/decrypt, convert, HTTP fetch, and AES-128-GCM response decryption.
-#   lite  - build with no network stack: crypt/decrypt and convert only. Much smaller, far more portable.
-# By default every binary is uploaded as its own artifact (hpwnr-<platform> / hpwnr-lite-<platform>).
-# Turn "individual_binaries" off to instead collect them into two zips of binaries: hpwnr_v<ver> (full) and hpwnr-lite_v<ver> (lite).
-# Linux / Windows / Android targets use `cross`; macOS and iOS build with cargo on a macOS runner.
+        default: false
+      windows:
+        description: Windows (x64, x86, ARM64)
+        type: boolean
+        default: false
+      linux:
+        description: Linux (x64, x86, ARM64, ARM, ARMv5, RISC-V, s390x, ppc64le, LoongArch)
+        type: boolean
+        default: false
+      macos:
+        description: macOS (x64, ARM64)
+        type: boolean
+        default: false
+      bsd:
+        description: FreeBSD, NetBSD, OpenBSD (x64, ARM64)
+        type: boolean
+        default: false
+      android:
+        description: Android (ARM64, ARM, x64, x86)
+        type: boolean
+        default: false
+      target:
+        description: Target or Zig compiler triple (e.g. aarch64-linux-musl)
+        type: string
+        default: ''
+      type:
+        description: Output type
+        type: choice
+        options: [executable, static, shared]
+        default: executable
+      preset:
+        description: Feature preset
+        type: choice
+        options: [full, convert, keys, no-convert, no-keys]
+        default: full
+      args:
+        description: Extra compiler flags (e.g. -DHPWNR_NO_NET)
+        type: string
+        default: ''
+      builds:
+        description: JSON build matrix, e.g. ["triple1", "triple2"]
+        type: string
+        default: ''
+      source_ref:
+        description: Source ref (branch, tag or commit hash)
+        type: string
+        default: ''
+      smoke:
+        description: Run executable smoke tests on matching runners
+        type: boolean
+        default: true
+      draft_release:
+        description: Create a draft release
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      all:
+        type: boolean
+        default: false
+      windows:
+        type: boolean
+        default: false
+      linux:
+        type: boolean
+        default: false
+      macos:
+        type: boolean
+        default: false
+      bsd:
+        type: boolean
+        default: false
+      android:
+        type: boolean
+        default: false
+      target:
+        type: string
+        default: ''
+      type:
+        type: string
+        default: executable
+      preset:
+        type: string
+        default: full
+      args:
+        type: string
+        default: ''
+      builds:
+        type: string
+        default: ''
+      source_ref:
+        type: string
+        default: ''
+      source_repo:
+        description: hpwnr source repository
+        type: string
+        default: Omegaplexx/hpwnr
+      smoke:
+        description: Run executable smoke tests on matching runners
+        type: boolean
+        default: true
+    outputs:
+      name:
+        description: Artifact name for a single request (empty for a matrix)
+        value: ${{ jobs.plan.outputs.artifact }}
+      names:
+        description: JSON array of all artifact names
+        value: ${{ jobs.plan.outputs.artifacts }}
+      source_sha:
+        description: Resolved hpwnr source commit
+        value: ${{ jobs.plan.outputs.source_sha }}
 
 jobs:
-  # Gate the build matrix on a green clippy and test run for both variants.
-  check:
-    runs-on: ubuntu-latest
+  plan:
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      artifacts: ${{ steps.plan.outputs.artifacts }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+      smoke: ${{ steps.plan.outputs.smoke }}
+      source_sha: ${{ steps.plan.outputs.source_sha }}
+      version: ${{ steps.plan.outputs.version }}
+      release_artifacts: ${{ steps.plan.outputs.release_artifacts }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
         with:
-          components: clippy
-      - name: Clippy and tests (full)
-        run: |
-          cargo clippy --release --all-targets --locked -- -D warnings
-          cargo test --release --locked
-      - name: Clippy and tests (lite)
-        run: |
-          cargo clippy --release --no-default-features --all-targets --locked -- -D warnings
-          cargo test --release --no-default-features --locked
+          repository: ${{ inputs.source_repo || github.repository }}
+          ref: ${{ inputs.source_ref || (inputs.source_repo && 'main') || github.sha }}
+          persist-credentials: false
+      - id: plan
+        env:
+          INPUTS: ${{ toJSON(inputs) }}
+        run: python3 scripts/ci.py plan
 
   build:
-    needs: check
-    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # ---- full: Linux / Windows / Android via cross ----
-          - { variant: full, target: x86_64-unknown-linux-musl,      asset: linux-x86_64,   os: ubuntu-latest, tool: cross }
-          - { variant: full, target: i686-unknown-linux-musl,        asset: linux-x86,      os: ubuntu-latest, tool: cross }
-          - { variant: full, target: aarch64-unknown-linux-musl,     asset: linux-arm64,    os: ubuntu-latest, tool: cross }
-          - { variant: full, target: armv7-unknown-linux-musleabihf, asset: linux-armv7,    os: ubuntu-latest, tool: cross }
-          - { variant: full, target: armv5te-unknown-linux-musleabi, asset: linux-armv5,    os: ubuntu-latest, tool: cross }
-          - { variant: full, target: riscv64gc-unknown-linux-musl,   asset: linux-riscv64,  os: ubuntu-latest, tool: cross }
-          - { variant: full, target: x86_64-pc-windows-gnu,          asset: windows-x64,    os: ubuntu-latest, tool: cross, ext: .exe }
-          - { variant: full, target: i686-pc-windows-gnu,            asset: windows-x86,    os: ubuntu-latest, tool: cross, ext: .exe }
-          - { variant: full, target: aarch64-linux-android,          asset: android-arm64,  os: ubuntu-latest, tool: cross }
-          - { variant: full, target: armv7-linux-androideabi,        asset: android-armv7,  os: ubuntu-latest, tool: cross }
-          - { variant: full, target: x86_64-linux-android,           asset: android-x86_64, os: ubuntu-latest, tool: cross }
-          - { variant: full, target: i686-linux-android,             asset: android-x86,    os: ubuntu-latest, tool: cross }
-          # ---- full: macOS / iOS via cargo on a macOS runner ----
-          - { variant: full, target: x86_64-apple-darwin,            asset: macos-x86_64,   os: macos-15,  tool: cargo }
-          - { variant: full, target: aarch64-apple-darwin,           asset: macos-arm64,    os: macos-15,  tool: cargo }
-          - { variant: full, target: aarch64-apple-ios,              asset: ios-arm64,      os: macos-15,  tool: cargo }
-          - { variant: full, target: aarch64-apple-ios-sim,          asset: ios-arm64-sim,  os: macos-15,  tool: cargo }
-          - { variant: full, target: x86_64-apple-ios,               asset: ios-x86_64-sim, os: macos-15,  tool: cargo }
-          # ---- lite: everything full has, plus targets only the pure-Rust build can reach ----
-          - { variant: lite, target: x86_64-unknown-linux-musl,      asset: linux-x86_64,   os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: i686-unknown-linux-musl,        asset: linux-x86,      os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: aarch64-unknown-linux-musl,     asset: linux-arm64,    os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: armv7-unknown-linux-musleabihf, asset: linux-armv7,    os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: arm-unknown-linux-musleabihf,   asset: linux-armv6,    os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: armv5te-unknown-linux-musleabi, asset: linux-armv5,    os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: riscv64gc-unknown-linux-musl,   asset: linux-riscv64,  os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: x86_64-pc-windows-gnu,          asset: windows-x64,    os: ubuntu-latest, tool: cross, ext: .exe }
-          - { variant: lite, target: i686-pc-windows-gnu,            asset: windows-x86,    os: ubuntu-latest, tool: cross, ext: .exe }
-          - { variant: lite, target: aarch64-linux-android,          asset: android-arm64,  os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: armv7-linux-androideabi,        asset: android-armv7,  os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: x86_64-linux-android,           asset: android-x86_64, os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: i686-linux-android,             asset: android-x86,    os: ubuntu-latest, tool: cross }
-          - { variant: lite, target: x86_64-apple-darwin,            asset: macos-x86_64,   os: macos-15,  tool: cargo }
-          - { variant: lite, target: aarch64-apple-darwin,           asset: macos-arm64,    os: macos-15,  tool: cargo }
-          - { variant: lite, target: aarch64-apple-ios,              asset: ios-arm64,      os: macos-15,  tool: cargo }
-          - { variant: lite, target: aarch64-apple-ios-sim,          asset: ios-arm64-sim,  os: macos-15,  tool: cargo }
-          - { variant: lite, target: x86_64-apple-ios,               asset: ios-x86_64-sim, os: macos-15,  tool: cargo }
-          - { variant: lite, target: wasm32-wasip1,                  asset: wasm32-wasi,    os: ubuntu-latest, tool: cargo, ext: .wasm }
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.artifact }}
+    runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
         with:
-          targets: ${{ matrix.target }}
-      - name: Install cross
-        if: matrix.tool == 'cross'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cross
-      - name: Build
-        shell: bash
-        run: |
-          FEATURES=""
-          [ "${{ matrix.variant }}" = "lite" ] && FEATURES="--no-default-features"
-          ${{ matrix.tool }} build --release --locked $FEATURES --target ${{ matrix.target }}
-      - name: Stage binary
-        shell: bash
-        run: |
-          mkdir -p dist
-          suffix=""
-          [ "${{ matrix.variant }}" = "lite" ] && suffix="-lite"
-          cp "target/${{ matrix.target }}/release/hpwnr${{ matrix.ext }}" "dist/hpwnr${suffix}-${{ matrix.asset }}${{ matrix.ext }}"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: hpwnr${{ matrix.variant == 'lite' && '-lite' || '' }}-${{ matrix.asset }}
-          path: dist/*
-
-  # Default path: collect every binary into two zips (full / lite) and leave nothing else behind.
-  # Skipped entirely when individual_binaries is set, so the per-target artifacts above stay as the output.
-  package:
-    needs: build
-    if: ${{ ! inputs.individual_binaries }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - uses: actions/checkout@v5
-      - name: Resolve version
-        id: v
-        shell: bash
-        run: |
-          ver=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-          echo "ver=$ver" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v7
-        with:
-          path: dist
-          pattern: hpwnr-*
-          merge-multiple: true
-      - name: Split full and lite
-        shell: bash
-        run: |
-          mkdir -p full lite
-          for f in dist/*; do
-            case "$(basename "$f")" in
-              hpwnr-lite-*) mv "$f" lite/ ;;
-              *)            mv "$f" full/ ;;
-            esac
-          done
-          echo "full:"; ls -la full
-          echo "lite:"; ls -la lite
-      - name: Upload full zip
-        uses: actions/upload-artifact@v6
-        with:
-          name: hpwnr_v${{ steps.v.outputs.ver }}
-          path: full/*
-      - name: Upload lite zip
-        uses: actions/upload-artifact@v6
-        with:
-          name: hpwnr-lite_v${{ steps.v.outputs.ver }}
-          path: lite/*
-      - name: Drop the per-target artifacts, keeping only the two zips
+          repository: ${{ inputs.source_repo || github.repository }}
+          ref: ${{ needs.plan.outputs.source_sha }}
+          persist-credentials: false
+      - name: Install Zig
+        if: matrix.toolchain == 'zig'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          ZIG_VERSION: ${{ matrix.zig_version }}
         run: |
-          keep_full="hpwnr_v${{ steps.v.outputs.ver }}"
-          keep_lite="hpwnr-lite_v${{ steps.v.outputs.ver }}"
-          gh api --paginate "/repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
-            --jq ".artifacts[] | select(.name != \"$keep_full\" and .name != \"$keep_lite\") | .id" \
-            | while read -r id; do
-                echo "deleting intermediate artifact $id"
-                gh api -X DELETE "/repos/${{ github.repository }}/actions/artifacts/$id"
-              done
+          python3 scripts/setup_zig.py
+      - name: Install MinGW cross compiler
+        if: matrix.toolchain == 'mingw-cross'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$TARGET" = windows-x86 ]; then package=gcc-mingw-w64-i686-posix; else package=gcc-mingw-w64-x86-64-posix; fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "$package"
+      - uses: msys2/setup-msys2@v2
+        if: matrix.toolchain == 'mingw-native'
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc python
+      - uses: nttld/setup-ndk@v1.6.0
+        if: matrix.toolchain == 'android'
+        id: ndk
+        with:
+          ndk-version: r27c
+      - name: Configure Android NDK
+        if: matrix.toolchain == 'android'
+        shell: bash
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+      - name: Prepare custom build environment
+        if: matrix.setup != '' && !matrix.msys_setup
+        shell: bash
+        env:
+          SETUP_SCRIPT: ${{ matrix.setup }}
+        run: bash -e -o pipefail -c "$SETUP_SCRIPT"
+      - name: Prepare custom MSYS2 build environment
+        if: matrix.msys_setup
+        shell: msys2 {0}
+        env:
+          SETUP_SCRIPT: ${{ matrix.setup }}
+        run: bash -e -o pipefail -c "$SETUP_SCRIPT"
+      - name: Build and test (Windows native)
+        if: matrix.toolchain == 'mingw-native'
+        shell: msys2 {0}
+        env:
+          BUILD_SPEC: ${{ toJSON(matrix) }}
+        run: python3 scripts/ci.py build
+      - name: Build and test
+        if: matrix.toolchain != 'mingw-native'
+        shell: bash
+        env:
+          BUILD_SPEC: ${{ toJSON(matrix) }}
+        run: python3 scripts/ci.py build
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ matrix.artifact }}/raw/${{ matrix.artifact }}
+          archive: false
+          if-no-files-found: error
+
+  smoke:
+    permissions:
+      contents: read
+    needs: [plan, build]
+    if: inputs.smoke && needs.plan.outputs.smoke != '[]'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.smoke) }}
+    name: smoke ${{ matrix.artifact }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: Version and round trip
+        shell: bash
+        env:
+          FILE: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          f="./dist/$FILE"
+          chmod +x "$f"
+          "$f" -v
+          url=https://example.com/sub
+          link=$("$f" "$url" crypt4 | tr -d '\r')
+          [ "$("$f" "$link" | tr -d '\r')" = "$url" ]
+
+  release:
+    permissions:
+      contents: write
+    needs: [plan, build, smoke]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository == 'Omegaplexx/hpwnr' && inputs.draft_release && needs.plan.outputs.release_artifacts != '[]' && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dl
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ secrets.HPWNR_RELEASE_TOKEN || github.token }}
+          TAG: c-v${{ needs.plan.outputs.version }}-b${{ github.run_number }}
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          RELEASE_ARTIFACTS: ${{ needs.plan.outputs.release_artifacts }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          while IFS= read -r -d '' file; do
+            name=$(basename "$file")
+            if python3 -c 'import json,os,sys; sys.exit(sys.argv[1] not in json.loads(os.environ["RELEASE_ARTIFACTS"]))' "$name"; then
+              cp "$file" "out/$name"
+            fi
+          done < <(find dl -type f -print0)
+          shopt -s nullglob
+          files=(out/*)
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::No release artifacts were selected"; exit 1; }
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" \
+            --draft --title "hpwnr (build ${{ github.run_number }})" \
+            --notes "Build files are not signed."
